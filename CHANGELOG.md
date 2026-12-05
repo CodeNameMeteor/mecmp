@@ -9,6 +9,8 @@
   and the tick hook refused the slot, so only "MECMP first, then GridNode" worked.
 
 ### Networking and review fixes
+- Dedicated server: the Discord webhook no longer deletes the join, leave and finished-run posts when the server
+  empties; they stay in the channel. `webhook_keep_results` is gone (it is ignored if still set).
 - Servers and player hosts keep at most 4 reserved session ids per IP address. A client that joined and left over
   and over from new ports could grow that list without limit and slow every join down.
 - Hole punching: the server takes at most 4 host registrations per IP address, so one machine can no longer fill all

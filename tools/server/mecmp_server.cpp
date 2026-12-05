@@ -96,7 +96,6 @@ struct Options {
     std::string logPath = "mecmp_server.log";
     std::string bansPath = "bans.txt";
     mecmp::server::Config relay;
-    bool keepResults = false; // webhook_keep_results: finished runs stay in Discord when the server empties
     // On unless the ini says otherwise (an ini written before this key existed has no line for it).
     Options() { discord.trackFile = "webhook_activity.txt"; }
 };
@@ -138,7 +137,6 @@ bool readConfig(const std::string& path, Options& o, bool required) {
         else if (k == "webhook_live_bump_after") o.discord.statusBumpAfter = std::clamp(std::atoi(v.c_str()), 0, 1000);
         else if (k == "webhook_live_bump_minutes") o.discord.statusBumpMinutes = std::clamp(std::atoi(v.c_str()), 0, 1440);
         else if (k == "webhook_activity_file") o.discord.trackFile = v;
-        else if (k == "webhook_keep_results") o.keepResults = v == "1";
         else if (k == "public_address") o.publicAddress = v;
     }
     return true;
@@ -184,10 +182,7 @@ void writeDefaultConfig(const std::string& path) {
            "webhook_joins=1\n"
            "webhook_status=0\n"
            "webhook_results=1\n"
-           "# when the server is empty again, that session's posts (joins, leaves and finished runs) are deleted, so the\n"
-           "# channel shows only what is happening now; 1 keeps the finished runs\n"
-           "webhook_keep_results=0\n"
-           "# the ids of those posts until they are deleted (so a restart still cleans up)\n"
+           "# the ids of old live status messages still to delete (so a restart still cleans up)\n"
            "webhook_activity_file=webhook_activity.txt\n";
     logLine("wrote " + path + " with the default settings (edit it to name the server or add a Discord webhook)");
 }
@@ -632,20 +627,12 @@ int serverMain(int argc, char** argv) {
                     line += u8" \u2014 new record";
                     if ((r.flags & proto::kResultHadRecord) && r.delta > 0) line += " (" + proto::formatRunTime(r.delta) + " faster)";
                 }
-                // Part of the session, deleted with its joins and leaves when the server is empty (unless kept).
-                if (g_opts.keepResults) webhook.post(line);
-                else webhook.postActivity(line);
+                webhook.post(line);
                 return;
             }
             if (!webhook.config().joins) return;
-            if (e.kind == mecmp::server::Event::Joined) {
-                webhook.postActivity(u8"\u27A1\uFE0F " + who + " joined (" + count + ")");
-            } else {
-                webhook.postActivity(u8"\u2B05\uFE0F " + who + " left (" + count + ")");
-                // Empty again: this session's join and leave messages are deleted, so the channel keeps only what
-                // is happening now.
-                if (e.players == 0) webhook.endSession();
-            }
+            if (e.kind == mecmp::server::Event::Joined) webhook.post(u8"\u27A1\uFE0F " + who + " joined (" + count + ")");
+            else webhook.post(u8"\u2B05\uFE0F " + who + " left (" + count + ")");
         });
 
     std::signal(SIGINT, onSignal);

@@ -351,41 +351,12 @@ Webhook::~Webhook() {
     thread_.join();
 }
 
-void ActivityLog::add(const std::string& id) {
-    if (isMessageId(id) && ids_.size() < kMax) ids_.push_back(id);
-}
-
-std::vector<std::string> ActivityLog::take() {
-    std::vector<std::string> out;
-    out.swap(ids_);
-    return out;
-}
-
 void Webhook::post(const std::string& line) {
     if (!running_ || line.empty()) return;
     {
         std::lock_guard<std::mutex> lock(m_);
         if (queue_.size() >= 200) return; // Discord is far behind: beyond 200 queued lines the new one is dropped
-        queue_.push_back({Item::Line, line});
-    }
-    cv_.notify_all();
-}
-
-void Webhook::postActivity(const std::string& line) {
-    if (!running_ || line.empty()) return;
-    {
-        std::lock_guard<std::mutex> lock(m_);
-        if (queue_.size() >= 200) return;
-        queue_.push_back({Item::Activity, line});
-    }
-    cv_.notify_all();
-}
-
-void Webhook::endSession() {
-    if (!running_) return;
-    {
-        std::lock_guard<std::mutex> lock(m_);
-        queue_.push_back({Item::EndSession, std::string()}); // never dropped: the activity before it must go
+        queue_.push_back(line);
     }
     cv_.notify_all();
 }
@@ -445,12 +416,12 @@ bool Webhook::sendStatus(const std::string& text, std::chrono::steady_clock::tim
             statusId_ = id;
             if (!cfg_.statusIdFile.empty()) writeFile(cfg_.statusIdFile, statusId_);
             saveTracked(); // the old one is deleted with the next pass (or at the next start)
-            linesBelowStatus_ = activityBelowStatus_ = 0;
+            linesBelowStatus_ = 0;
             statusPostedAt_ = clock::now();
         } else {
             // Not moved (Discord refused or did not answer): wait for the next trigger instead of trying again
             // straight away. A pending edit is retried as a normal edit.
-            linesBelowStatus_ = activityBelowStatus_ = 0;
+            linesBelowStatus_ = 0;
             statusPostedAt_ = clock::now();
         }
     } else if (!statusId_.empty()) {
@@ -465,7 +436,7 @@ bool Webhook::sendStatus(const std::string& text, std::chrono::steady_clock::tim
         if (a.status >= 200 && a.status < 300) {
             statusId_ = messageId(a.body);
             if (!statusId_.empty() && !cfg_.statusIdFile.empty()) writeFile(cfg_.statusIdFile, statusId_);
-            linesBelowStatus_ = activityBelowStatus_ = 0;
+            linesBelowStatus_ = 0;
             statusPostedAt_ = clock::now();
         }
     }
@@ -480,8 +451,7 @@ bool Webhook::sendStatus(const std::string& text, std::chrono::steady_clock::tim
     return a.status >= 400 && a.status < 500; // a 4xx will not get better by retrying
 }
 
-void Webhook::sendPosts(std::deque<std::string> posts, bool track, clock::time_point& nextPost, clock::time_point giveUp) {
-    const std::string url = track ? withQuery(cfg_.url, "wait=true") : cfg_.url; // wait=true: the answer carries the id
+void Webhook::sendPosts(std::deque<std::string> posts, clock::time_point& nextPost, clock::time_point giveUp) {
     while (!posts.empty()) {
         const auto now = clock::now();
         if (now >= giveUp) break;
@@ -489,19 +459,10 @@ void Webhook::sendPosts(std::deque<std::string> posts, bool track, clock::time_p
             std::this_thread::sleep_for(std::min(nextPost, giveUp) - now);
             continue;
         }
-        const Answer a = sendJson("POST", url, payload(posts.front(), cfg_.username));
+        const Answer a = sendJson("POST", cfg_.url, payload(posts.front(), cfg_.username));
         nextPost = clock::now() + std::chrono::milliseconds(2100); // ~28 posts a minute at most
         if (a.status >= 200 && a.status < 300) {
-            if (!statusId_.empty()) ++(track ? activityBelowStatus_ : linesBelowStatus_);
-            if (track) {
-                const std::string id = messageId(a.body);
-                if (id.empty() && !playerLogged_) {
-                    playerLogged_ = true;
-                    log_("discord: could not read the id of a player message; it will not be deleted when the server is empty");
-                }
-                activity_.add(id);
-                saveTracked();
-            }
+            if (!statusId_.empty()) ++linesBelowStatus_;
             posts.pop_front();
             failuresLogged_ = 0;
         } else if (a.status == 429) {
@@ -521,12 +482,10 @@ void Webhook::saveTracked() {
     if (cfg_.trackFile.empty()) return;
     std::string text;
     for (const std::string& id : toDelete_) text += id + "\n";
-    for (const std::string& id : activity_.ids()) text += id + "\n";
     writeFile(cfg_.trackFile, text);
 }
 
-// Posts a previous run left (it stopped or crashed before the server was empty, or Discord did not answer in
-// time): the server has just started, so nobody is online and they all go.
+// Old live messages a previous run had not deleted yet (it stopped or crashed, or Discord did not answer in time).
 void Webhook::loadTracked() {
     if (cfg_.trackFile.empty()) return;
     FILE* f = fopen(cfg_.trackFile.c_str(), "rb");
@@ -537,7 +496,7 @@ void Webhook::loadTracked() {
     while ((n = fread(buf, 1, sizeof(buf), f)) > 0 && text.size() < (1u << 20)) text.append(buf, n);
     fclose(f);
     size_t start = 0;
-    while (start < text.size() && toDelete_.size() < ActivityLog::kMax) {
+    while (start < text.size() && toDelete_.size() < 1000) {
         size_t end = text.find('\n', start);
         if (end == std::string::npos) end = text.size();
         std::string id = text.substr(start, end - start);
@@ -582,11 +541,11 @@ void Webhook::deleteMessages(clock::time_point& nextPost, bool stopping) {
 bool Webhook::bumpDue(clock::time_point now) const {
     if (!cfg_.live || statusId_.empty()) return false;
     const double minutes = std::chrono::duration<double>(now - statusPostedAt_).count() / 60.0;
-    return statusBumpDue(linesBelowStatus_ + activityBelowStatus_, minutes, cfg_.statusBumpAfter, cfg_.statusBumpMinutes);
+    return statusBumpDue(linesBelowStatus_, minutes, cfg_.statusBumpAfter, cfg_.statusBumpMinutes);
 }
 
 Webhook::clock::time_point Webhook::bumpAt() const {
-    if (!cfg_.live || statusId_.empty() || cfg_.statusBumpMinutes <= 0 || linesBelowStatus_ + activityBelowStatus_ <= 0)
+    if (!cfg_.live || statusId_.empty() || cfg_.statusBumpMinutes <= 0 || linesBelowStatus_ <= 0)
         return clock::time_point::max();
     return statusPostedAt_ + std::chrono::minutes(cfg_.statusBumpMinutes);
 }
@@ -597,7 +556,7 @@ void Webhook::run() {
     constexpr auto kStatusGap = std::chrono::seconds(5);
     loadTracked();
     for (;;) {
-        std::deque<Item> items;
+        std::deque<std::string> items;
         std::string status;
         bool haveStatus = false;
         bool stopping = false;
@@ -638,22 +597,7 @@ void Webhook::run() {
             nextPost = std::min(nextPost, clock::now() + std::chrono::milliseconds(300));
         }
         const clock::time_point giveUp = clock::now() + std::chrono::seconds(stop_ ? 3 : 120);
-        // In order: consecutive lines are packed together, consecutive activity is packed and remembered, and an
-        // end of session moves what was remembered onto the delete list.
-        for (size_t i = 0; i < items.size();) {
-            if (items[i].kind == Item::EndSession) {
-                for (const std::string& id : activity_.take()) toDelete_.push_back(id);
-                activityBelowStatus_ = 0; // those posts are deleted now: they no longer bury the live message
-                saveTracked();
-                ++i;
-                continue;
-            }
-            const bool track = items[i].kind == Item::Activity;
-            std::deque<std::string> group;
-            while (i < items.size() && items[i].kind != Item::EndSession && (items[i].kind == Item::Activity) == track)
-                group.push_back(items[i++].text);
-            sendPosts(pack(std::move(group)), track, nextPost, giveUp);
-        }
+        sendPosts(pack(std::move(items)), nextPost, giveUp);
         deleteMessages(nextPost, stopping);
         if (haveStatus) {
             // Posts gathered in this pass went below the live message: moving it is checked again first.

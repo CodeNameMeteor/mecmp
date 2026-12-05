@@ -36,8 +36,8 @@ struct Config {
     int statusBumpAfter = 10;
     // ...or once this many minutes have passed with at least one of our posts below it (0 = never for that reason).
     int statusBumpMinutes = 5;
-    // Where the ids of this session's posts (joins, leaves, finished runs) are kept until the server is empty
-    // again and they are deleted, so a restart (or a stop with Discord slow to answer) still cleans them up.
+    // Where the ids of old live messages still to delete are kept, so a restart (or a stop with Discord slow to
+    // answer) still cleans them up. Join, leave and run posts are never deleted.
     std::string trackFile;
 };
 
@@ -61,19 +61,6 @@ std::string messageId(const std::string& body);  // the "id" of a posted message
 std::string withPath(const std::string& url, const std::string& more);   // inserted before any ?query
 std::string withQuery(const std::string& url, const std::string& param); // ?param or &param
 
-// The message ids of the player activity (joins and leaves) posted in the current session, so they can be
-// deleted when the server is empty again. Worker thread only.
-class ActivityLog {
-public:
-    static constexpr size_t kMax = 1000; // a session this long keeps only its first kMax messages
-    void add(const std::string& id);       // ignored unless it is a message id
-    std::vector<std::string> take();       // every id so far, in order; forgets them
-    size_t size() const { return ids_.size(); }
-    const std::vector<std::string>& ids() const { return ids_; }
-private:
-    std::vector<std::string> ids_;
-};
-
 // --- Poster ------------------------------------------------------------------------------------------
 class Webhook {
 public:
@@ -86,21 +73,11 @@ public:
     bool enabled() const { return running_; }
     const Config& config() const { return cfg_; }
     void post(const std::string& line); // one line; gathered with others queued within ~2 s
-    // A post of this session (a join, a leave, a finished run): posted like post(), and its message id is kept
-    // for endSession().
-    void postActivity(const std::string& line);
-    // The server is empty again: the activity posted since the last endSession() is deleted. Lines queued
-    // before this call are posted first, so none of them survives.
-    void endSession();
     // The live status message's text (Config::live): the latest text is shown, at most one edit every 5 s.
     void setStatus(const std::string& text);
 
 private:
     using clock = std::chrono::steady_clock;
-    struct Item {
-        enum Kind { Line, Activity, EndSession } kind;
-        std::string text;
-    };
     void run();
     // Edits the live message; false if it was not sent (retry later), including when a rate limit would wait
     // past `deadline`.
@@ -108,29 +85,26 @@ private:
     bool sendStatus(const std::string& text, clock::time_point& nextPost, clock::time_point deadline, bool bump = false);
     bool bumpDue(clock::time_point now) const;
     clock::time_point bumpAt() const; // when bumpDue() turns true by time alone (max() if it cannot)
-    // Posts `posts` in order; with `track`, the id of each posted message goes to activity_.
-    void sendPosts(std::deque<std::string> posts, bool track, clock::time_point& nextPost, clock::time_point giveUp);
+    // Posts `posts` in order.
+    void sendPosts(std::deque<std::string> posts, clock::time_point& nextPost, clock::time_point giveUp);
     // Deletes the messages in toDelete_ (those left over are kept for the next pass, unless stopping).
     void deleteMessages(clock::time_point& nextPost, bool stopping);
-    // Config::trackFile: the ids still to delete (activity_ and toDelete_), one per line; read once at start.
+    // Config::trackFile: the ids still to delete (toDelete_), one per line; read once at start.
     void saveTracked();
     void loadTracked();
     Config cfg_;
     Log log_;
     std::mutex m_;
     std::condition_variable cv_;
-    std::deque<Item> queue_;                // guarded by m_
-    ActivityLog activity_;                  // worker thread only
+    std::deque<std::string> queue_;         // lines to post; guarded by m_
     std::deque<std::string> toDelete_;      // worker thread only
     int failuresLogged_ = 0;                // worker thread only
     int statusFailuresLogged_ = 0;          // worker thread only
-    bool playerLogged_ = false;             // worker thread only: the "no id" note was written
     std::string statusText_;
     bool statusDirty_ = false;
     std::string statusId_; // the status message (worker thread only)
-    // Our posts below the status message (worker thread only): lines that stay, and session activity (deleted at
-    // endSession, so it stops counting then), and when the status message was posted.
-    int linesBelowStatus_ = 0, activityBelowStatus_ = 0;
+    // Our posts below the status message, and when the status message was posted (worker thread only).
+    int linesBelowStatus_ = 0;
     clock::time_point statusPostedAt_ = clock::now();
     bool stop_ = false;
     bool running_ = false;

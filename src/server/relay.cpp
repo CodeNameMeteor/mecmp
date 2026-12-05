@@ -32,13 +32,6 @@ bool parseIp(const std::string& text, uint32_t& ip) {
     return true;
 }
 
-std::string cleanText(const std::string& raw) {
-    std::string out;
-    for (unsigned char c : raw)
-        if (c >= 0x20 && c != 0x7f) out.push_back(static_cast<char>(c));
-    return out;
-}
-
 namespace {
 std::string hex(uint32_t v) {
     char buf[16];
@@ -217,7 +210,7 @@ void Relay::onPacket(const Addr& from, const char* buf, size_t n, uint32_t nowMs
         uint32_t look = 0;
         uint8_t flags = 0;
         if (!proto::readHello(payload, len, raw, look, &flags)) { ++stats_.dropped; return; }
-        const std::string name = cleanText(raw);
+        const std::string name = proto::cleanName(raw);
         if (!m->announced) {
             m->announced = true;
             m->name = name;

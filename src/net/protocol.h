@@ -211,6 +211,8 @@ struct LossWindow {
 // Keeps what can be shown: no control characters (a message must not be able to forge log lines or
 // move the cursor), at most kMaxChatBytes without splitting a UTF-8 character, no leading/trailing spaces.
 std::string cleanChatText(const std::string& raw);
+// A player's or server's name as it may be shown and logged: like chat text, at most kMaxNameBytes.
+std::string cleanName(const std::string& raw);
 size_t writeChat(char* buf, const Header& h, uint32_t id, const std::string& text);
 bool readChat(const char* payload, size_t n, uint32_t& id, std::string& text);
 

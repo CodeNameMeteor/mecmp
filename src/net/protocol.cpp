@@ -334,6 +334,7 @@ std::string cleanText(const std::string& raw, size_t maxBytes) {
 
 std::string cleanChatText(const std::string& raw) { return cleanText(raw, kMaxChatBytes); }
 std::string cleanPingLabel(const std::string& raw) { return cleanText(raw, kMaxPingLabelBytes); }
+std::string cleanName(const std::string& raw) { return cleanText(raw, kMaxNameBytes); }
 
 size_t writeChat(char* buf, const Header& h, uint32_t id, const std::string& text) {
     const std::string t = cleanChatText(text);
@@ -514,7 +515,7 @@ bool readInfoAnswer(const char* payload, size_t n, ServerInfo& out) {
     size_t len = 0;
     while (len < kNameLen && payload[4 + len]) ++len;
     // The name comes from whatever server answers: shown as chat and in the menu, so clean it like a player's.
-    out.name = cleanText(std::string(payload + 4, len), kMaxNameBytes);
+    out.name = cleanName(std::string(payload + 4, len));
     return true;
 }
 

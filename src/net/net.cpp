@@ -527,17 +527,6 @@ void sendHello() {
     }
 }
 
-// Player names are shown in the menu and written to the log: keep bytes that can be shown, drop control
-// characters (a name must not be able to forge log lines). UTF-8 bytes (0x80 and up) are kept.
-std::string cleanName(const char* raw, size_t len) {
-    std::string s;
-    for (size_t i = 0; i < len && raw[i]; ++i) {
-        const unsigned char c = static_cast<unsigned char>(raw[i]);
-        if (c >= 0x20 && c != 0x7f) s.push_back(static_cast<char>(c));
-    }
-    return s;
-}
-
 // --- Chat -----------------------------------------------------------------------------------------
 constexpr size_t kChatKeep = 50;       // lines kept for the overlay
 constexpr int kChatSends = 3;          // each message goes out this many times (one per send cycle)
@@ -1254,7 +1243,7 @@ void handlePacket(const char* buf, int n, const sockaddr_in& from) {
             g_hostIsServer = (flags & proto::kHelloServer) != 0;
             // A dedicated server: not a player (it sends no state, so it never gets a ghost or a list entry).
             if (flags & proto::kHelloServer) {
-                const std::string serverName = cleanName(raw.data(), raw.size());
+                const std::string serverName = proto::cleanName(raw);
                 if (serverName != g_serverName) MLOG("net: the host is the dedicated server '%s'", serverName.c_str());
                 g_serverName = serverName;
                 r.name = serverName; // its chat lines (welcome, notices) show under its name
@@ -1272,7 +1261,7 @@ void handlePacket(const char* buf, int n, const sockaddr_in& from) {
             r.outfit = outfit;
             if (peerLogAllowed()) MLOG("net: player %08x looks like %s (outfit %u)", r.id, look ? "a ghost look" : "Faith", outfit);
         }
-        const std::string name = cleanName(raw.data(), raw.size());
+        const std::string name = proto::cleanName(raw);
         if (r.name != name) {
             r.name = name;
             if (r.nameLogs < kMaxNameLogs && peerLogAllowed()) {

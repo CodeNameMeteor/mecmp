@@ -191,7 +191,4 @@ private:
     std::vector<Notice> notices_;
 };
 
-// Player names and chat as the clients clean them: no control characters.
-std::string cleanText(const std::string& raw);
-
 } // namespace mecmp::server

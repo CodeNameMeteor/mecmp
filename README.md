@@ -63,7 +63,7 @@ Developer builds (configure with `-DMECMP_DEBUG_KEYS=ON`; off by default, and of
 | F9 | Write a status line to `mecmp.log` (with the ghost update's cost) |
 | F10 | Developer: log the camera matrices (used to find the name tags' camera; needs a level) |
 
-Versions: everyone in a session needs the same wire protocol (this version uses protocol 7). Packets
+Versions: everyone in a session needs the same wire protocol (this version uses protocol 8). Packets
 from a different protocol are ignored and the log says which version the other side runs. Protocol 7
 also lets a host or server admit only players who answer a challenge, so older versions cannot join.
 

@@ -9,6 +9,13 @@
   and the tick hook refused the slot, so only "MECMP first, then GridNode" worked.
 
 ### Networking and review fixes
+- Servers and player hosts keep at most 4 reserved session ids per IP address. A client that joined and left over
+  and over from new ports could grow that list without limit and slow every join down.
+- Hole punching: the server takes at most 4 host registrations per IP address, so one machine can no longer fill all
+  512 slots.
+- A stranger's HELLO too short to be real gets no challenge: no reply is ever bigger than the packet that asked.
+- A player host now also clears the "server" flag from a joiner's HELLO, as a dedicated server does (both share one
+  set of forwarding checks now). Player names lose outer spaces everywhere, as on the server.
 - The "Join MECMP server" button moved from the top of the menu to the Servers section of the Session tab, above the
   saved servers.
 - A dedicated server is never treated as a player host, whatever its name. A server with an empty name used to let any

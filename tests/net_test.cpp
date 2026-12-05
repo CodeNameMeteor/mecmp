@@ -363,6 +363,9 @@ static void testChat() {
     std::string longText(protocol::kMaxChatBytes - 1, 'a');
     longText += "\xC3\xA9";
     CHECK(protocol::cleanChatText(longText).size() == protocol::kMaxChatBytes - 1);
+    // Names: the same cleaning, cut at kMaxNameBytes.
+    CHECK(protocol::cleanName(" Meteor\x1b\r\n ") == "Meteor");
+    CHECK(protocol::cleanName(std::string(40, 'n')).size() == protocol::kMaxNameBytes);
     // Truncated or empty messages are refused.
     CHECK(!protocol::readChat(buf + sizeof(h), 4, id, text));
     const size_t e = protocol::writeChat(buf, h, 1, "   ");

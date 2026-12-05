@@ -65,9 +65,7 @@ struct Member {
     double tokens = 0;
     uint32_t refillAt = 0;
     uint64_t packets = 0, dropped = 0;
-    net::protocol::Decoder poseDecoder;
-    net::protocol::Encoder poseEncoder; // re-encodes its checked poses: deltas stay deltas
-    net::StateSequence stateSeq;        // its STATE packets: a stale one is not forwarded (nor decoded as a base)
+    net::protocol::Forwarded fwd;       // what its forwarded packets are checked against
     bool announced = false; // its join was logged with a name
     uint32_t logAt = 0;     // the start of its current log window (see Relay::logAllowed)
     int logBurst = 0;       // log lines it has caused in that window
@@ -166,6 +164,7 @@ private:
     // Session ids of players who timed out: no other address may take them for sessionGraceMs.
     struct Reserved { uint32_t session; Addr addr; uint32_t until; };
     std::vector<Reserved> reserved_;
+    void reserve(const Reserved& r);
 public:
     // A host registered for hole punching: its address as this server sees it.
     struct Registered { Addr addr; uint32_t session; uint32_t lastSeen; uint32_t burstAt; int burst; };
@@ -191,8 +190,5 @@ private:
     struct Notice { Addr to; uint32_t at; };
     std::vector<Notice> notices_;
 };
-
-// Player names and chat as the clients clean them: no control characters.
-std::string cleanText(const std::string& raw);
 
 } // namespace mecmp::server

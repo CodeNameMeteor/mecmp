@@ -133,9 +133,7 @@ struct Member {
     sockaddr_in addr{};
     DWORD lastSeen = 0;
     uint32_t session = 0;     // the session id this joiner speaks with (see handlePacket)
-    proto::Decoder poseDecoder;
-    proto::Encoder poseEncoder; // re-encodes its checked poses: deltas stay deltas
-    StateSequence stateSeq;     // its STATE packets: a stale one is not forwarded (nor decoded as a base)
+    proto::Forwarded fwd;       // what its forwarded packets are checked against
     guard::Bucket bucket;     // how fast it may send (net/host_guard.h)
 };
 
@@ -148,6 +146,10 @@ uint8_t g_cookieKey[16] = {};            // random per start(): the admission co
 // HOST: session ids of joiners who went silent. Only their own address may use the id again for kSessionGraceMs.
 struct Reserved { uint32_t session; sockaddr_in addr; DWORD until; };
 std::vector<Reserved> g_reserved;        // guarded by g_m
+void reserveSession(const Reserved& r) {
+    reserve(g_reserved, r, guard::kMaxPerIp,
+            [](const Reserved& a, const Reserved& b) { return a.addr.sin_addr.s_addr == b.addr.sin_addr.s_addr; });
+}
 constexpr DWORD kSessionGraceMs = 60000;
 sockaddr_in g_hostAddr{};                 // JOIN
 std::atomic<bool> g_heardFromHost{false};
@@ -523,17 +525,6 @@ void sendHello() {
         sendPresence(g_session);
         for (const auto& member : g_members) sendPresence(member.session);
     }
-}
-
-// Player names are shown in the menu and written to the log: keep bytes that can be shown, drop control
-// characters (a name must not be able to forge log lines). UTF-8 bytes (0x80 and up) are kept.
-std::string cleanName(const char* raw, size_t len) {
-    std::string s;
-    for (size_t i = 0; i < len && raw[i]; ++i) {
-        const unsigned char c = static_cast<unsigned char>(raw[i]);
-        if (c >= 0x20 && c != 0x7f) s.push_back(static_cast<char>(c));
-    }
-    return s;
 }
 
 // --- Chat -----------------------------------------------------------------------------------------
@@ -1015,7 +1006,8 @@ void handlePacket(const char* buf, int n, const sockaddr_in& from) {
         if (own) { ++g_dropped; return; }
         Member* m = memberFrom(from);
         if (!m) { // a stranger: only a HELLO is answered, with a challenge; it is let in by its ANSWER
-            if (h.type == proto::kTypeHello) sendChallenge(from);
+            // Never a reply bigger than the packet (no traffic multiplied at a forged sender).
+            if (h.type == proto::kTypeHello && n >= static_cast<int>(sizeof(h) + proto::kCookieLen)) sendChallenge(from);
             ++g_dropped;
             return;
         }
@@ -1026,9 +1018,7 @@ void handlePacket(const char* buf, int n, const sockaddr_in& from) {
             if (h.type != proto::kTypeHello || sessionInUse(h.session, from)) { ++g_dropped; return; }
             if (peerLogAllowed()) MLOG("net: %s is now session %08x (restarted)", addrToString(from).c_str(), h.session);
             m->session = h.session;
-            m->poseDecoder = {};
-            m->poseEncoder = {};
-            m->stateSeq = {};
+            m->fwd = {};
         }
         if (!m->bucket.take(GetTickCount())) { ++g_dropped; return; } // flooding: not forwarded, not processed
         if (h.type == proto::kTypePresence) { ++g_dropped; return; }
@@ -1044,7 +1034,7 @@ void handlePacket(const char* buf, int n, const sockaddr_in& from) {
             }
             announceDeparture(h.session, departure.reason);
             departRemote(h.session, departure.reason);
-            g_reserved.push_back({h.session, from, GetTickCount() + kSessionGraceMs});
+            reserveSession({h.session, from, GetTickCount() + kSessionGraceMs});
             g_sendTo.erase(std::remove_if(g_sendTo.begin(), g_sendTo.end(),
                                          [&](const sockaddr_in& a) { return sameAddr(a, from); }), g_sendTo.end());
             g_members.erase(std::remove_if(g_members.begin(), g_members.end(),
@@ -1068,31 +1058,11 @@ void handlePacket(const char* buf, int n, const sockaddr_in& from) {
             }
             return;
         }
-        // A joiner's HELLO goes on without the "I host" flag: only the host's own HELLO may set it.
-        const char* out = buf;
-        if (h.type == proto::kTypeState) {
-            if (!m->stateSeq.accepts(h.seq)) { ++g_dropped; return; } // older than one already forwarded
-            PlayerState state; bool full = false;
-            if (!proto::readState(buf + sizeof(h), static_cast<size_t>(n) - sizeof(h), m->poseDecoder, state, full)) {
-                ++g_dropped; return;
-            }
-            if (full) proto::commitBase(m->poseDecoder, state);
-            if (!limitPose(state, config::get()->boneReach)) { ++g_dropped; return; }
-            m->stateSeq.commit(h.seq);
-            // Re-encoded with this joiner's own encoder: full every kFullEvery packets, deltas between.
-            n = static_cast<int>(proto::writeState(relay, h, state, m->poseEncoder));
-            if (!n) { ++g_dropped; return; }
-            out = relay;
-        } else if (h.type == proto::kTypeAudio) {
-            PlayerAudio sample;
-            if (!proto::readAudio(buf + sizeof(h), static_cast<size_t>(n) - sizeof(h), sample)) { ++g_dropped; return; }
-        }
-        if (h.type == proto::kTypeHello && n > static_cast<int>(sizeof(h) + proto::kHelloFlagsOffset)) {
-            memcpy(relay, buf, static_cast<size_t>(n));
-            relay[sizeof(h) + proto::kHelloFlagsOffset] =
-                static_cast<char>(relay[sizeof(h) + proto::kHelloFlagsOffset] & ~(proto::kHelloHost | proto::kHelloMembersHard));
-            out = relay;
-        }
+        // The same checks as a dedicated server's (protocol::checkForward): STATE re-encoded, HELLO without the host flags.
+        size_t size = static_cast<size_t>(n);
+        const char* out = proto::checkForward(buf, size, m->fwd, config::get()->boneReach, relay);
+        if (!out) { ++g_dropped; return; }
+        n = static_cast<int>(size);
         // A joiner's summon is vouched for by this host, or not: whatever the joiner wrote is replaced by the
         // lobby's rule (protocol::applyHostPolicy). Players only ever hear a joiner through the host.
         if (h.type == proto::kTypeSummon) {
@@ -1273,7 +1243,7 @@ void handlePacket(const char* buf, int n, const sockaddr_in& from) {
             g_hostIsServer = (flags & proto::kHelloServer) != 0;
             // A dedicated server: not a player (it sends no state, so it never gets a ghost or a list entry).
             if (flags & proto::kHelloServer) {
-                const std::string serverName = cleanName(raw.data(), raw.size());
+                const std::string serverName = proto::cleanName(raw);
                 if (serverName != g_serverName) MLOG("net: the host is the dedicated server '%s'", serverName.c_str());
                 g_serverName = serverName;
                 r.name = serverName; // its chat lines (welcome, notices) show under its name
@@ -1291,7 +1261,7 @@ void handlePacket(const char* buf, int n, const sockaddr_in& from) {
             r.outfit = outfit;
             if (peerLogAllowed()) MLOG("net: player %08x looks like %s (outfit %u)", r.id, look ? "a ghost look" : "Faith", outfit);
         }
-        const std::string name = cleanName(raw.data(), raw.size());
+        const std::string name = proto::cleanName(raw);
         if (r.name != name) {
             r.name = name;
             if (r.nameLogs < kMaxNameLogs && peerLogAllowed()) {
@@ -1797,7 +1767,7 @@ void threadMain() {
                     if (peerLogAllowed()) MLOG("net: %s left", addrToString(g_members[i].addr).c_str());
                     announceDeparture(g_members[i].session, proto::DepartureReason::TimedOut);
                     departRemote(g_members[i].session, proto::DepartureReason::TimedOut);
-                    g_reserved.push_back({g_members[i].session, g_members[i].addr, now + kSessionGraceMs});
+                    reserveSession({g_members[i].session, g_members[i].addr, now + kSessionGraceMs});
                     for (size_t k = 0; k < g_sendTo.size(); ++k)
                         if (sameAddr(g_sendTo[k], g_members[i].addr)) { g_sendTo.erase(g_sendTo.begin() + static_cast<long>(k)); break; }
                     g_members.erase(g_members.begin() + static_cast<long>(i));

@@ -32,13 +32,6 @@ bool parseIp(const std::string& text, uint32_t& ip) {
     return true;
 }
 
-std::string cleanText(const std::string& raw) {
-    std::string out;
-    for (unsigned char c : raw)
-        if (c >= 0x20 && c != 0x7f) out.push_back(static_cast<char>(c));
-    return out;
-}
-
 namespace {
 std::string hex(uint32_t v) {
     char buf[16];
@@ -58,6 +51,10 @@ Member* Relay::find(const Addr& a) {
     for (auto& m : members_)
         if (m.addr == a) return &m;
     return nullptr;
+}
+
+void Relay::reserve(const Reserved& r) {
+    net::reserve(reserved_, r, cfg_.maxPerIp, [](const Reserved& a, const Reserved& b) { return a.addr.ip == b.addr.ip; });
 }
 
 bool Relay::sessionTaken(uint32_t session, const Addr& except) const {
@@ -154,7 +151,8 @@ void Relay::onPacket(const Addr& from, const char* buf, size_t n, uint32_t nowMs
     if (h.type == proto::kTypeAnswer) { onAnswer(from, h.session, buf + sizeof(h), n - sizeof(h), nowMs); return; }
     Member* m = find(from);
     if (!m) { // a stranger: only a HELLO is answered, with a challenge; nothing else is heard before it answers
-        if (h.type != proto::kTypeHello) { ++stats_.dropped; return; }
+        // The challenge must never be bigger than what asked for it (no traffic multiplied at a forged sender).
+        if (h.type != proto::kTypeHello || n < sizeof(h) + proto::kCookieLen) { ++stats_.dropped; return; }
         challenge(from, nowMs);
         return;
     }
@@ -164,9 +162,7 @@ void Relay::onPacket(const Addr& from, const char* buf, size_t n, uint32_t nowMs
         if (h.type != proto::kTypeHello || sessionTaken(h.session, from)) { ++stats_.dropped; ++m->dropped; return; }
         log_("player " + hex(m->session) + " '" + m->name + "' is now " + hex(h.session) + " (restarted)");
         m->session = h.session;
-        m->poseDecoder = {};
-        m->poseEncoder = {};
-        m->stateSeq = {};
+        m->fwd = {};
     }
     // Rate limit (token bucket).
     m->tokens += (nowMs - m->refillAt) * cfg_.ratePerSec / 1000.0;
@@ -201,33 +197,20 @@ void Relay::onPacket(const Addr& from, const char* buf, size_t n, uint32_t nowMs
         if (!proto::readDeparture(payload, len, departure) || departure.player != m->session ||
             departure.reason != proto::DepartureReason::Left) { ++stats_.dropped; return; }
         const size_t index = static_cast<size_t>(m - members_.data());
-        reserved_.push_back({m->session, from, nowMs + cfg_.sessionGraceMs});
+        reserve({m->session, from, nowMs + cfg_.sessionGraceMs});
         drop(index, "left", proto::DepartureReason::Left);
         return;
     }
     char copy[proto::kMaxPacket];
-    const char* out = buf;
-    if (h.type == proto::kTypeState) {
-        if (!m->stateSeq.accepts(h.seq)) { ++stats_.dropped; ++m->dropped; return; } // stale or repeated
-        net::PlayerState state; bool full = false;
-        if (!proto::readState(payload, len, m->poseDecoder, state, full)) { ++stats_.dropped; return; }
-        if (full) proto::commitBase(m->poseDecoder, state);
-        if (!net::limitPose(state, cfg_.boneReach)) { ++stats_.dropped; return; }
-        m->stateSeq.commit(h.seq);
-        // This player's own encoder: a full pose goes out every kFullEvery packets, as the sender's would,
-        // and deltas in between (a fresh encoder each time made every forwarded pose a full one).
-        n = proto::writeState(copy, h, state, m->poseEncoder);
-        if (!n) { ++stats_.dropped; return; }
-        out = copy;
-    } else if (h.type == proto::kTypeAudio) {
-        net::PlayerAudio sample;
-        if (!proto::readAudio(payload, len, sample)) { ++stats_.dropped; return; }
-    } else if (h.type == proto::kTypeHello) {
+    // The same checks as a player host's (protocol::checkForward): STATE re-encoded, HELLO without the host flags.
+    const char* out = proto::checkForward(buf, n, m->fwd, cfg_.boneReach, copy);
+    if (!out) { ++stats_.dropped; ++m->dropped; return; }
+    if (h.type == proto::kTypeHello) {
         std::string raw;
         uint32_t look = 0;
         uint8_t flags = 0;
         if (!proto::readHello(payload, len, raw, look, &flags)) { ++stats_.dropped; return; }
-        const std::string name = cleanText(raw);
+        const std::string name = proto::cleanName(raw);
         if (!m->announced) {
             m->announced = true;
             m->name = name;
@@ -238,13 +221,6 @@ void Relay::onPacket(const Addr& from, const char* buf, size_t n, uint32_t nowMs
         } else if (name != m->name) {
             if (logAllowed(*m, nowMs)) log_("player " + hex(m->session) + " '" + m->name + "' is now called '" + name + "'");
             m->name = name;
-        }
-        if (len > proto::kHelloFlagsOffset) { // only the server may say it hosts
-            memcpy(copy, buf, n);
-            copy[sizeof(h) + proto::kHelloFlagsOffset] =
-                static_cast<char>(copy[sizeof(h) + proto::kHelloFlagsOffset] &
-                                  ~(proto::kHelloHost | proto::kHelloServer | proto::kHelloMembersHard));
-            out = copy;
         }
     } else if (h.type == proto::kTypeResult) {
         // A finished run: forwarded like any packet; reported once (it arrives up to 3 times).
@@ -379,7 +355,10 @@ void Relay::onRendezvous(const Addr& from, uint32_t session, const char* payload
     if (r.op == proto::kRvRegister) {
         for (auto& g : registered_)
             if (g.addr == from) { g.lastSeen = nowMs; g.session = session; return; }
-        if (registered_.size() >= kMaxRegistered) { ++stats_.dropped; return; }
+        size_t sameIp = 0;
+        for (const auto& g : registered_) sameIp += g.addr.ip == from.ip;
+        // One machine must not take every slot (many ports, one cookie each).
+        if (registered_.size() >= kMaxRegistered || sameIp >= cfg_.maxPerIp) { ++stats_.dropped; return; }
         registered_.push_back({from, session, nowMs, nowMs, 0});
         note("rendezvous: a host at " + toString(from) + " registered for hole punching");
         return;
@@ -468,7 +447,7 @@ void Relay::tick(uint32_t nowMs) {
     }
     for (size_t i = 0; i < members_.size();) {
         if (nowMs - members_[i].lastSeen > cfg_.timeoutMs) {
-            reserved_.push_back({members_[i].session, members_[i].addr, nowMs + cfg_.sessionGraceMs});
+            reserve({members_[i].session, members_[i].addr, nowMs + cfg_.sessionGraceMs});
             drop(i, "timed out", proto::DepartureReason::TimedOut);
             continue;
         }

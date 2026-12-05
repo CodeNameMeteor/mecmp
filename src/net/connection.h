@@ -39,6 +39,18 @@ public:
     size_t size() const { return pending_.size(); }
 };
 
+// Keeps a departed player's session id reserved. One IP keeps at most `perIp` reservations (its oldest goes), so a
+// client that joins and leaves over and over from new ports cannot grow the list that every join scans.
+template <class Reserved, class SameIp>
+void reserve(std::vector<Reserved>& list, const Reserved& r, size_t perIp, SameIp sameIp) {
+    size_t n = 0;
+    for (const auto& x : list) n += sameIp(x, r);
+    if (n >= perIp)
+        for (auto it = list.begin(); it != list.end(); ++it)
+            if (sameIp(*it, r)) { list.erase(it); break; }
+    list.push_back(r);
+}
+
 // Header::seq of STATE packets: each sender numbers its STATE packets on their own (other packet types
 // have their own counter), so a gap is a lost STATE and an older number is a stale or repeated one.
 // Hosts and relays forward a STATE with the sender's number. Wraps after 2^32 packets: a step forward

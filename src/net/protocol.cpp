@@ -334,6 +334,7 @@ std::string cleanText(const std::string& raw, size_t maxBytes) {
 
 std::string cleanChatText(const std::string& raw) { return cleanText(raw, kMaxChatBytes); }
 std::string cleanPingLabel(const std::string& raw) { return cleanText(raw, kMaxPingLabelBytes); }
+std::string cleanName(const std::string& raw) { return cleanText(raw, kMaxNameBytes); }
 
 size_t writeChat(char* buf, const Header& h, uint32_t id, const std::string& text) {
     const std::string t = cleanChatText(text);
@@ -514,7 +515,7 @@ bool readInfoAnswer(const char* payload, size_t n, ServerInfo& out) {
     size_t len = 0;
     while (len < kNameLen && payload[4 + len]) ++len;
     // The name comes from whatever server answers: shown as chat and in the menu, so clean it like a player's.
-    out.name = cleanText(std::string(payload + 4, len), kMaxNameBytes);
+    out.name = cleanName(std::string(payload + 4, len));
     return true;
 }
 
@@ -647,6 +648,34 @@ void commitBase(Decoder& dec, const PlayerState& s) {
     dec.baseId = s.poseBase;
 }
 
+const char* checkForward(const char* packet, size_t& n, Forwarded& from, float reach, char* scratch) {
+    Header h;
+    if (n < sizeof(h) || n > kMaxPacket) return nullptr;
+    memcpy(&h, packet, sizeof(h));
+    const char* payload = packet + sizeof(h);
+    const size_t len = n - sizeof(h);
+    if (h.type == kTypeState) {
+        PlayerState state;
+        bool full = false;
+        if (!from.seq.accepts(h.seq) || !readState(payload, len, from.decoder, state, full)) return nullptr;
+        if (full) commitBase(from.decoder, state);
+        if (!limitPose(state, reach)) return nullptr;
+        from.seq.commit(h.seq);
+        n = writeState(scratch, h, state, from.encoder);
+        return n ? scratch : nullptr;
+    }
+    if (h.type == kTypeAudio) {
+        PlayerAudio sample;
+        return readAudio(payload, len, sample) ? packet : nullptr;
+    }
+    if (h.type == kTypeHello && len > kHelloFlagsOffset) {
+        memcpy(scratch, packet, n);
+        scratch[sizeof(h) + kHelloFlagsOffset] = static_cast<char>(
+            scratch[sizeof(h) + kHelloFlagsOffset] & ~(kHelloHost | kHelloServer | kHelloMembersHard));
+        return scratch;
+    }
+    return packet;
+}
 
 // --- RESULT ------------------------------------------------------------------------------------------
 

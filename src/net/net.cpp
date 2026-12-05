@@ -148,6 +148,10 @@ uint8_t g_cookieKey[16] = {};            // random per start(): the admission co
 // HOST: session ids of joiners who went silent. Only their own address may use the id again for kSessionGraceMs.
 struct Reserved { uint32_t session; sockaddr_in addr; DWORD until; };
 std::vector<Reserved> g_reserved;        // guarded by g_m
+void reserveSession(const Reserved& r) {
+    reserve(g_reserved, r, guard::kMaxPerIp,
+            [](const Reserved& a, const Reserved& b) { return a.addr.sin_addr.s_addr == b.addr.sin_addr.s_addr; });
+}
 constexpr DWORD kSessionGraceMs = 60000;
 sockaddr_in g_hostAddr{};                 // JOIN
 std::atomic<bool> g_heardFromHost{false};
@@ -1015,7 +1019,8 @@ void handlePacket(const char* buf, int n, const sockaddr_in& from) {
         if (own) { ++g_dropped; return; }
         Member* m = memberFrom(from);
         if (!m) { // a stranger: only a HELLO is answered, with a challenge; it is let in by its ANSWER
-            if (h.type == proto::kTypeHello) sendChallenge(from);
+            // Never a reply bigger than the packet (no traffic multiplied at a forged sender).
+            if (h.type == proto::kTypeHello && n >= static_cast<int>(sizeof(h) + proto::kCookieLen)) sendChallenge(from);
             ++g_dropped;
             return;
         }
@@ -1044,7 +1049,7 @@ void handlePacket(const char* buf, int n, const sockaddr_in& from) {
             }
             announceDeparture(h.session, departure.reason);
             departRemote(h.session, departure.reason);
-            g_reserved.push_back({h.session, from, GetTickCount() + kSessionGraceMs});
+            reserveSession({h.session, from, GetTickCount() + kSessionGraceMs});
             g_sendTo.erase(std::remove_if(g_sendTo.begin(), g_sendTo.end(),
                                          [&](const sockaddr_in& a) { return sameAddr(a, from); }), g_sendTo.end());
             g_members.erase(std::remove_if(g_members.begin(), g_members.end(),
@@ -1797,7 +1802,7 @@ void threadMain() {
                     if (peerLogAllowed()) MLOG("net: %s left", addrToString(g_members[i].addr).c_str());
                     announceDeparture(g_members[i].session, proto::DepartureReason::TimedOut);
                     departRemote(g_members[i].session, proto::DepartureReason::TimedOut);
-                    g_reserved.push_back({g_members[i].session, g_members[i].addr, now + kSessionGraceMs});
+                    reserveSession({g_members[i].session, g_members[i].addr, now + kSessionGraceMs});
                     for (size_t k = 0; k < g_sendTo.size(); ++k)
                         if (sameAddr(g_sendTo[k], g_members[i].addr)) { g_sendTo.erase(g_sendTo.begin() + static_cast<long>(k)); break; }
                     g_members.erase(g_members.begin() + static_cast<long>(i));

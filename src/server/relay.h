@@ -166,6 +166,7 @@ private:
     // Session ids of players who timed out: no other address may take them for sessionGraceMs.
     struct Reserved { uint32_t session; Addr addr; uint32_t until; };
     std::vector<Reserved> reserved_;
+    void reserve(const Reserved& r);
 public:
     // A host registered for hole punching: its address as this server sees it.
     struct Registered { Addr addr; uint32_t session; uint32_t lastSeen; uint32_t burstAt; int burst; };

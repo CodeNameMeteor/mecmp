@@ -1112,7 +1112,46 @@ static void testDepartureRetrySpacing() {
     CHECK(!hasDeparture(t, A, 2, proto::DepartureReason::Kicked));
 }
 
+static void testReservationsPerIp() {
+    // Join and leave over and over from new ports: one IP keeps at most maxPerIp reservations, so the oldest
+    // session id is free again for another address.
+    Harness t;
+    const uint32_t ip = 0x0a000009;
+    for (uint32_t i = 0; i <= t.relay.config().maxPerIp; ++i) {
+        const Addr a{ip, static_cast<uint16_t>(6000 + i)};
+        t.deliver(a, hello(100 + i, "x"), 100 + i);
+        t.deliver(a, departurePacket(100 + i, 100 + i, proto::DepartureReason::Left), 100 + i);
+    }
+    CHECK(t.relay.members().empty());
+    t.deliver(B, hello(100, "bob"), 200); // the oldest reservation went
+    CHECK(t.relay.members().size() == 1);
+    t.deliver(C, hello(101, "carl"), 200); // the newer ones still hold
+    CHECK(t.relay.members().size() == 1);
+}
+
+static void testRendezvousPerIp() {
+    Harness t;
+    for (uint16_t p = 0; p < 10; ++p) rendezvous(t, Addr{0x05060708, static_cast<uint16_t>(1000 + p)}, proto::kRvRegister, Addr{}, 1000);
+    CHECK(t.relay.registered().size() == t.relay.config().maxPerIp);
+}
+
+static void testNoChallengeAmplification() {
+    Harness t;
+    char buf[proto::kMaxPacket];
+    const proto::Header h{proto::kMagic, proto::kProtocol, proto::kTypeHello, 7, 1};
+    memcpy(buf, &h, sizeof(h));
+    t.relay.onPacket(A, buf, sizeof(h), 100); // a bare header: smaller than a challenge, so no answer
+    CHECK(t.sent.empty());
+    const auto real = hello(7, "alice");
+    t.deliver(A, real, 200); // a real HELLO is challenged, with a smaller packet, and gets in
+    CHECK(!t.sent.empty() && t.sent[0].data.size() <= real.size());
+    CHECK(t.relay.members().size() == 1);
+}
+
 int main() {
+    testReservationsPerIp();
+    testRendezvousPerIp();
+    testNoChallengeAmplification();
     testDepartureRetrySpacing();
     testPresenceAndResetNotices();
     testDepartures();

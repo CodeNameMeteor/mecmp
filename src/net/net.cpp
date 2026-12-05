@@ -133,9 +133,7 @@ struct Member {
     sockaddr_in addr{};
     DWORD lastSeen = 0;
     uint32_t session = 0;     // the session id this joiner speaks with (see handlePacket)
-    proto::Decoder poseDecoder;
-    proto::Encoder poseEncoder; // re-encodes its checked poses: deltas stay deltas
-    StateSequence stateSeq;     // its STATE packets: a stale one is not forwarded (nor decoded as a base)
+    proto::Forwarded fwd;       // what its forwarded packets are checked against
     guard::Bucket bucket;     // how fast it may send (net/host_guard.h)
 };
 
@@ -1031,9 +1029,7 @@ void handlePacket(const char* buf, int n, const sockaddr_in& from) {
             if (h.type != proto::kTypeHello || sessionInUse(h.session, from)) { ++g_dropped; return; }
             if (peerLogAllowed()) MLOG("net: %s is now session %08x (restarted)", addrToString(from).c_str(), h.session);
             m->session = h.session;
-            m->poseDecoder = {};
-            m->poseEncoder = {};
-            m->stateSeq = {};
+            m->fwd = {};
         }
         if (!m->bucket.take(GetTickCount())) { ++g_dropped; return; } // flooding: not forwarded, not processed
         if (h.type == proto::kTypePresence) { ++g_dropped; return; }
@@ -1073,31 +1069,11 @@ void handlePacket(const char* buf, int n, const sockaddr_in& from) {
             }
             return;
         }
-        // A joiner's HELLO goes on without the "I host" flag: only the host's own HELLO may set it.
-        const char* out = buf;
-        if (h.type == proto::kTypeState) {
-            if (!m->stateSeq.accepts(h.seq)) { ++g_dropped; return; } // older than one already forwarded
-            PlayerState state; bool full = false;
-            if (!proto::readState(buf + sizeof(h), static_cast<size_t>(n) - sizeof(h), m->poseDecoder, state, full)) {
-                ++g_dropped; return;
-            }
-            if (full) proto::commitBase(m->poseDecoder, state);
-            if (!limitPose(state, config::get()->boneReach)) { ++g_dropped; return; }
-            m->stateSeq.commit(h.seq);
-            // Re-encoded with this joiner's own encoder: full every kFullEvery packets, deltas between.
-            n = static_cast<int>(proto::writeState(relay, h, state, m->poseEncoder));
-            if (!n) { ++g_dropped; return; }
-            out = relay;
-        } else if (h.type == proto::kTypeAudio) {
-            PlayerAudio sample;
-            if (!proto::readAudio(buf + sizeof(h), static_cast<size_t>(n) - sizeof(h), sample)) { ++g_dropped; return; }
-        }
-        if (h.type == proto::kTypeHello && n > static_cast<int>(sizeof(h) + proto::kHelloFlagsOffset)) {
-            memcpy(relay, buf, static_cast<size_t>(n));
-            relay[sizeof(h) + proto::kHelloFlagsOffset] =
-                static_cast<char>(relay[sizeof(h) + proto::kHelloFlagsOffset] & ~(proto::kHelloHost | proto::kHelloMembersHard));
-            out = relay;
-        }
+        // The same checks as a dedicated server's (protocol::checkForward): STATE re-encoded, HELLO without the host flags.
+        size_t size = static_cast<size_t>(n);
+        const char* out = proto::checkForward(buf, size, m->fwd, config::get()->boneReach, relay);
+        if (!out) { ++g_dropped; return; }
+        n = static_cast<int>(size);
         // A joiner's summon is vouched for by this host, or not: whatever the joiner wrote is replaced by the
         // lobby's rule (protocol::applyHostPolicy). Players only ever hear a joiner through the host.
         if (h.type == proto::kTypeSummon) {

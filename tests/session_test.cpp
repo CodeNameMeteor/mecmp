@@ -132,7 +132,7 @@ static void testHostDepartureAndSequence() {
     stateFrom(300, UINT32_MAX, 1);
     stateFrom(300, 0, 2);
     stateFrom(300, UINT32_MAX - 1, 3);
-    CHECK(g_members[0].stateSeq.last == 0);
+    CHECK(g_members[0].fwd.seq.last == 0);
     CHECK(g_remotes.at(300).stateSeq.last == 0);
     CHECK(g_remotes.at(300).loss.percent(nowMs()) == 0);
     takeConnectionNotices();

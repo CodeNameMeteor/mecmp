@@ -169,9 +169,7 @@ void Relay::onPacket(const Addr& from, const char* buf, size_t n, uint32_t nowMs
         if (h.type != proto::kTypeHello || sessionTaken(h.session, from)) { ++stats_.dropped; ++m->dropped; return; }
         log_("player " + hex(m->session) + " '" + m->name + "' is now " + hex(h.session) + " (restarted)");
         m->session = h.session;
-        m->poseDecoder = {};
-        m->poseEncoder = {};
-        m->stateSeq = {};
+        m->fwd = {};
     }
     // Rate limit (token bucket).
     m->tokens += (nowMs - m->refillAt) * cfg_.ratePerSec / 1000.0;
@@ -211,23 +209,10 @@ void Relay::onPacket(const Addr& from, const char* buf, size_t n, uint32_t nowMs
         return;
     }
     char copy[proto::kMaxPacket];
-    const char* out = buf;
-    if (h.type == proto::kTypeState) {
-        if (!m->stateSeq.accepts(h.seq)) { ++stats_.dropped; ++m->dropped; return; } // stale or repeated
-        net::PlayerState state; bool full = false;
-        if (!proto::readState(payload, len, m->poseDecoder, state, full)) { ++stats_.dropped; return; }
-        if (full) proto::commitBase(m->poseDecoder, state);
-        if (!net::limitPose(state, cfg_.boneReach)) { ++stats_.dropped; return; }
-        m->stateSeq.commit(h.seq);
-        // This player's own encoder: a full pose goes out every kFullEvery packets, as the sender's would,
-        // and deltas in between (a fresh encoder each time made every forwarded pose a full one).
-        n = proto::writeState(copy, h, state, m->poseEncoder);
-        if (!n) { ++stats_.dropped; return; }
-        out = copy;
-    } else if (h.type == proto::kTypeAudio) {
-        net::PlayerAudio sample;
-        if (!proto::readAudio(payload, len, sample)) { ++stats_.dropped; return; }
-    } else if (h.type == proto::kTypeHello) {
+    // The same checks as a player host's (protocol::checkForward): STATE re-encoded, HELLO without the host flags.
+    const char* out = proto::checkForward(buf, n, m->fwd, cfg_.boneReach, copy);
+    if (!out) { ++stats_.dropped; ++m->dropped; return; }
+    if (h.type == proto::kTypeHello) {
         std::string raw;
         uint32_t look = 0;
         uint8_t flags = 0;
@@ -243,13 +228,6 @@ void Relay::onPacket(const Addr& from, const char* buf, size_t n, uint32_t nowMs
         } else if (name != m->name) {
             if (logAllowed(*m, nowMs)) log_("player " + hex(m->session) + " '" + m->name + "' is now called '" + name + "'");
             m->name = name;
-        }
-        if (len > proto::kHelloFlagsOffset) { // only the server may say it hosts
-            memcpy(copy, buf, n);
-            copy[sizeof(h) + proto::kHelloFlagsOffset] =
-                static_cast<char>(copy[sizeof(h) + proto::kHelloFlagsOffset] &
-                                  ~(proto::kHelloHost | proto::kHelloServer | proto::kHelloMembersHard));
-            out = copy;
         }
     } else if (h.type == proto::kTypeResult) {
         // A finished run: forwarded like any packet; reported once (it arrives up to 3 times).

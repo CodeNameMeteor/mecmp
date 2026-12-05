@@ -65,9 +65,7 @@ struct Member {
     double tokens = 0;
     uint32_t refillAt = 0;
     uint64_t packets = 0, dropped = 0;
-    net::protocol::Decoder poseDecoder;
-    net::protocol::Encoder poseEncoder; // re-encodes its checked poses: deltas stay deltas
-    net::StateSequence stateSeq;        // its STATE packets: a stale one is not forwarded (nor decoded as a base)
+    net::protocol::Forwarded fwd;       // what its forwarded packets are checked against
     bool announced = false; // its join was logged with a name
     uint32_t logAt = 0;     // the start of its current log window (see Relay::logAllowed)
     int logBurst = 0;       // log lines it has caused in that window

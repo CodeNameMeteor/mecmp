@@ -28,6 +28,7 @@
 #include <cstdint>
 #include <string>
 
+#include "net/connection.h"
 #include "net/net.h"
 
 namespace mecmp::net::protocol {
@@ -489,6 +490,18 @@ bool readHello(const char* payload, size_t n, std::string& name, uint32_t& look,
 bool readState(const char* payload, size_t n, const Decoder& dec, PlayerState& out, bool& full);
 // Only after a full packet, with the payload it came from (it carries the base number).
 void commitBase(Decoder& dec, const PlayerState& s);
+
+// What a player host and a dedicated server keep for each player whose packets they forward.
+struct Forwarded {
+    Decoder decoder;
+    Encoder encoder;   // re-encodes its checked poses: deltas stay deltas
+    StateSequence seq; // its STATE packets: a stale one is not forwarded (nor decoded as a base)
+};
+// The checks a host and a server both make before forwarding a player's packet (the whole datagram, `n` bytes).
+// STATE is decoded, its pose limited to `reach` and re-encoded with the player's own encoder (a full pose every
+// kFullEvery packets, deltas between); AUDIO must parse; a HELLO loses the flags only a host or a server may set.
+// Returns what to forward (`packet`, or `scratch` of kMaxPacket bytes) with `n` updated; null = drop it.
+const char* checkForward(const char* packet, size_t& n, Forwarded& from, float reach, char* scratch);
 
 
 // type 9 RESULT: u32 id | u32 contentId | u8 kind | u8 flags | i64 value | i64 delta | u8 titleLength | title.

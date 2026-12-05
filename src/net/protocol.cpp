@@ -647,6 +647,34 @@ void commitBase(Decoder& dec, const PlayerState& s) {
     dec.baseId = s.poseBase;
 }
 
+const char* checkForward(const char* packet, size_t& n, Forwarded& from, float reach, char* scratch) {
+    Header h;
+    if (n < sizeof(h) || n > kMaxPacket) return nullptr;
+    memcpy(&h, packet, sizeof(h));
+    const char* payload = packet + sizeof(h);
+    const size_t len = n - sizeof(h);
+    if (h.type == kTypeState) {
+        PlayerState state;
+        bool full = false;
+        if (!from.seq.accepts(h.seq) || !readState(payload, len, from.decoder, state, full)) return nullptr;
+        if (full) commitBase(from.decoder, state);
+        if (!limitPose(state, reach)) return nullptr;
+        from.seq.commit(h.seq);
+        n = writeState(scratch, h, state, from.encoder);
+        return n ? scratch : nullptr;
+    }
+    if (h.type == kTypeAudio) {
+        PlayerAudio sample;
+        return readAudio(payload, len, sample) ? packet : nullptr;
+    }
+    if (h.type == kTypeHello && len > kHelloFlagsOffset) {
+        memcpy(scratch, packet, n);
+        scratch[sizeof(h) + kHelloFlagsOffset] = static_cast<char>(
+            scratch[sizeof(h) + kHelloFlagsOffset] & ~(kHelloHost | kHelloServer | kHelloMembersHard));
+        return scratch;
+    }
+    return packet;
+}
 
 // --- RESULT ------------------------------------------------------------------------------------------
 
